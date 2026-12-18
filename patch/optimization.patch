@@ -1,0 +1,317 @@
+diff --git a/.gitignore b/.gitignore
+index 460d111..9e4c13e 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -50,5 +50,6 @@ src/assets/i18n/*
+ /.features-gen
+ playwright-report
+ test-results
++/playwright/.auth
+ 
+ .serena/
+\ No newline at end of file
+diff --git a/e2e/features/dropdown-filters.feature b/e2e/features/dropdown-filters.feature
+index 0a0a945..267280d 100644
+--- a/e2e/features/dropdown-filters.feature
++++ b/e2e/features/dropdown-filters.feature
+@@ -5,8 +5,7 @@ Feature: Dropdown filters functionality
+   So that I can select different options in dropdowns to display the information I want
+ 
+   Background:
+-    Given I open PD admin app
+-    When I login as "internal" user
++    Given I am logged in to PD admin app as "internal" user
+     Then I see the PD main page
+ 
+   @TC_001
+diff --git a/e2e/features/performance-details-page.feature b/e2e/features/performance-details-page.feature
+index 6365a63..f7194bf 100644
+--- a/e2e/features/performance-details-page.feature
++++ b/e2e/features/performance-details-page.feature
+@@ -5,8 +5,7 @@ Feature: Performance details page functionality
+   So that I can view the details page and interact with its chart
+ 
+   Background:
+-    Given I open PD admin app
+-    When I login as "internal" user
++    Given I am logged in to PD admin app as "internal" user
+     Then I see the PD main page
+ 
+   @TC_038
+diff --git a/e2e/features/performance-details-table.feature b/e2e/features/performance-details-table.feature
+index 3574825..9cfc5dd 100644
+--- a/e2e/features/performance-details-table.feature
++++ b/e2e/features/performance-details-table.feature
+@@ -5,8 +5,7 @@ Feature: Performance details table functionality
+   So that I can view the details table and interact with it
+ 
+   Background:
+-    Given I open PD admin app
+-    When I login as "internal" user
++    Given I am logged in to PD admin app as "internal" user
+     Then I see the PD main page
+ 
+   @TC_023
+diff --git a/e2e/features/performance-overview.feature b/e2e/features/performance-overview.feature
+index cf482ea..992359f 100644
+--- a/e2e/features/performance-overview.feature
++++ b/e2e/features/performance-overview.feature
+@@ -5,8 +5,7 @@ Feature: Performance overview chart functionality
+   So that I can view the graph and interact with it
+ 
+   Background:
+-    Given I open PD admin app
+-    When I login as "internal" user
++    Given I am logged in to PD admin app as "internal" user
+     Then I see the PD main page
+ 
+   @TC_011
+diff --git a/e2e/pages/elements/tableElement.ts b/e2e/pages/elements/tableElement.ts
+index 0ab9ea7..f957c3b 100644
+--- a/e2e/pages/elements/tableElement.ts
++++ b/e2e/pages/elements/tableElement.ts
+@@ -1,5 +1,5 @@
+ import { Page, Locator, expect } from '@playwright/test';
+-import { COLUMN_ID_MAP, ColumnLabels, SharedSelectors, SortColors } from '../../support/constants/selectors';
++import { COLUMN_ID_MAP, ColumnLabels, PaginatorItemsAmount, SharedSelectors, SortColors } from '../../support/constants/selectors';
+ import { TableRowData, ColumnType, SortOrder, ParsedCellValue } from '../../support/types/table';
+ import { parseCellValue } from '../../support/utils/TableSorting';
+ import { PaginationElement } from './paginationElement';
+@@ -13,6 +13,7 @@ export class TableElement {
+   readonly tbody: Locator;
+ 
+   private static readonly COLUMN_KEYS = Object.values(COLUMN_ID_MAP);
++  private static readonly TRAVERSAL_PAGE_SIZE = parseInt(PaginatorItemsAmount.Fifty, 10);
+ 
+   constructor(page: Page, rootLocator: Locator, pagination: PaginationElement) {
+     this.page = page;
+@@ -31,6 +32,10 @@ export class TableElement {
+     return `[slot^="cell-"][slot$="-${columnKey}"]`;
+   }
+ 
++  private getTbodyColumnCellsSelector(columnKey: string): string {
++    return `dsy-cell[id^="cell-"][id$="-${columnKey}"]`;
++  }
++
+   getHeaderCell(columnName: string) {
+     return this.thead.locator(`dsy-cell#header-${columnName}`);
+   }
+@@ -80,12 +85,9 @@ export class TableElement {
+   }
+ 
+   async getColumnValues(columnId: string): Promise<string[]> {
+-    const rowCount = await this.getRowCount();
+-    const values: string[] = [];
+-    for (let i = 0; i < rowCount; i++) {
+-      values.push(await this.getCellValue(i, columnId));
+-    }
+-    return values;
++    return await this.tbody.locator(this.getTbodyColumnCellsSelector(columnId)).evaluateAll(
++      (cells) => cells.map((cell) => cell.getAttribute('value') ?? '')
++    );
+   }
+ 
+   async getColumnTexts(columnKey: string): Promise<string[]> {
+@@ -114,14 +116,8 @@ export class TableElement {
+   private async findRowIndexOnCurrentPage(columnKey: string, isMatch: (cellText: string) => boolean): Promise<number> {
+     const locators = this.page.locator(this.getColumnCellsSelector(columnKey));
+     await locators.first().waitFor({ state: 'attached', timeout: 5000 }).catch(() => { });
+-    const count = await locators.count();
+-    for (let i = 0; i < count; i++) {
+-      const text = await locators.nth(i).textContent() || '';
+-      if (isMatch(text.replace(/\s+/g, ' ').trim())) {
+-        return i;
+-      }
+-    }
+-    return -1;
++    const texts = await locators.evaluateAll((cells) => cells.map((cell) => cell.textContent ?? ''));
++    return texts.findIndex((text) => isMatch(text.replace(/\s+/g, ' ').trim()));
+   }
+ 
+   async getRowDataByIndex(rowIndex: number): Promise<Partial<TableRowData>> {
+@@ -143,8 +139,15 @@ export class TableElement {
+     );
+   }
+ 
++  private async enlargePageForTraversal(): Promise<void> {
++    await this.pagination.selectItemsPerPage(PaginatorItemsAmount.Fifty);
++    const expectedRows = Math.min(TableElement.TRAVERSAL_PAGE_SIZE, await this.pagination.getTotalElementsCount());
++    await expect.poll(() => this.getRowCount()).toBe(expectedRows);
++  }
++
+   async findRowIndexAcrossPagesBy(columnKey: string, isMatch: (cellText: string) => boolean, description: string): Promise<number> {
+     const eventDateKey = COLUMN_ID_MAP[ColumnLabels.EVENT_DATE];
++    let pageEnlarged = false;
+     while (true) {
+       const rowIndex = await this.findRowIndexOnCurrentPage(columnKey, isMatch);
+       if (rowIndex !== -1) {
+@@ -159,6 +162,11 @@ export class TableElement {
+       if (await this.pagination.isNextButtonDisabled()) {
+         break;
+       }
++      if (!pageEnlarged && await this.getRowCount() < TableElement.TRAVERSAL_PAGE_SIZE) {
++        await this.enlargePageForTraversal();
++        pageEnlarged = true;
++        continue;
++      }
+       const eventDatesBefore = await this.getColumnValues(eventDateKey);
+       await this.pagination.goToNextPage();
+       await expect.poll(() => this.getColumnValues(eventDateKey)).not.toEqual(eventDatesBefore);
+diff --git a/e2e/pages/login.page.ts b/e2e/pages/login.page.ts
+index 1f8c0df..ea7e5aa 100644
+--- a/e2e/pages/login.page.ts
++++ b/e2e/pages/login.page.ts
+@@ -24,6 +24,21 @@ export class LoginPage extends BasePage {
+     }).toPass({ timeout: 90000, intervals: [2000, 5000, 10000] });
+   }
+ 
++  async openAppOrLoginForm(loggedInMarker: Locator) {
++    await expect(async () => {
++      await this.page.goto('/');
++      await expect(this.usernameInput.or(loggedInMarker).first()).toBeVisible({ timeout: 20000 });
++    }).toPass({ timeout: 90000, intervals: [2000, 5000, 10000] });
++  }
++
++  async isLoginFormVisible() {
++    return await this.usernameInput.isVisible();
++  }
++
++  async dropStoredSession() {
++    await this.page.context().clearCookies();
++  }
++
+   async login(username: string, password: string) {
+     await this.usernameInput.fill(username);
+     await this.pwdinput.fill(password)
+diff --git a/e2e/setup/auth.setup.ts b/e2e/setup/auth.setup.ts
+new file mode 100644
+index 0000000..e99ca70
+--- /dev/null
++++ b/e2e/setup/auth.setup.ts
+@@ -0,0 +1,27 @@
++import fs from 'fs';
++import path from 'path';
++import { test as setup, expect } from '@playwright/test';
++import { LoginPage } from '../pages/login.page';
++import { PastDispatchesPage } from '../pages/pastDispatches.page';
++import { AUTH_STATE_FILE, STORED_SESSION_USER } from '../support/constants/auth';
++import { getUserCredentials } from '../support/utils/Credentials';
++
++setup('store the session of the internal user', async ({ page }) => {
++  fs.rmSync(AUTH_STATE_FILE, { force: true });
++  try {
++    const loginPage = new LoginPage(page);
++    const mainPage = new PastDispatchesPage(page);
++    const { username, password } = getUserCredentials(STORED_SESSION_USER);
++    await loginPage.navigate();
++    await loginPage.login(username, password);
++    await expect(mainPage.header.userAvatarInitials).toBeVisible({ timeout: 45000 });
++    fs.mkdirSync(path.dirname(AUTH_STATE_FILE), { recursive: true });
++    await page.context().storageState({ path: AUTH_STATE_FILE });
++  } catch (error) {
++    const reason = error instanceof Error ? error.message.split('\n')[0] : String(error);
++    setup.info().annotations.push({
++      type: 'warning',
++      description: `Session was not stored, every scenario logs in itself: ${reason}`,
++    });
++  }
++});
+diff --git a/e2e/steps/general.steps.ts b/e2e/steps/general.steps.ts
+index bf49f93..6ab7a85 100644
+--- a/e2e/steps/general.steps.ts
++++ b/e2e/steps/general.steps.ts
+@@ -1,5 +1,7 @@
+ import { createBdd } from 'playwright-bdd';
+ import { test } from '../support/fixtures'
++import { STORED_SESSION_USER } from '../support/constants/auth';
++import { getUserCredentials } from '../support/utils/Credentials';
+ import dotenv from 'dotenv';
+ dotenv.config();
+ 
+@@ -10,14 +12,19 @@ Given('I open PD admin app', async ({ loginPage }) => {
+ });
+ 
+ When('I login as {string} user', async ({ loginPage }, userType: string) => {
+-  const username = userType === 'internal' ? process.env['AUSER'] : process.env['SUSER'];
+-  const password = userType === 'internal' ? process.env['APWD'] : process.env['SPWD'];
++  const { username, password } = getUserCredentials(userType);
++  await loginPage.login(username, password);
++});
+ 
+-  if (!username || !password) {
+-    throw new Error(`Credentials for ${userType} are missing in .env file!`);
++Given('I am logged in to PD admin app as {string} user', async ({ loginPage, pastDispatchesPage }, userType: string) => {
++  if (userType !== STORED_SESSION_USER) {
++    await loginPage.dropStoredSession();
++  }
++  await loginPage.openAppOrLoginForm(pastDispatchesPage.header.userAvatarInitials);
++  if (await loginPage.isLoginFormVisible()) {
++    const { username, password } = getUserCredentials(userType);
++    await loginPage.login(username, password);
+   }
+-
+-  await loginPage.login(username, password);
+ });
+ 
+ Then('I see the PD main page', async ({ pastDispatchesPage }) => {
+diff --git a/e2e/support/constants/auth.ts b/e2e/support/constants/auth.ts
+new file mode 100644
+index 0000000..5a419e6
+--- /dev/null
++++ b/e2e/support/constants/auth.ts
+@@ -0,0 +1,4 @@
++import path from 'path';
++
++export const STORED_SESSION_USER = 'internal';
++export const AUTH_STATE_FILE = path.resolve('playwright', '.auth', `${STORED_SESSION_USER}.json`);
+diff --git a/e2e/support/fixtures.ts b/e2e/support/fixtures.ts
+index b3dfff6..f3fd1c2 100644
+--- a/e2e/support/fixtures.ts
++++ b/e2e/support/fixtures.ts
+@@ -1,4 +1,6 @@
++import fs from 'fs';
+ import { test as base } from 'playwright-bdd';
++import { AUTH_STATE_FILE } from './constants/auth';
+ import devData from '../data/dev.json';
+ import preprdData from '../data/preprd.json';
+ import { LoginPage } from '../pages/login.page';
+@@ -70,4 +72,8 @@ export const test = base.extend<MyFixtures>({
+   performanceDetailsPage: async ({ page }, use) => {
+     await use(new PerformanceDetailsPage(page));
+   },
++
++  storageState: async ({ }, use) => {
++    await use(fs.existsSync(AUTH_STATE_FILE) ? AUTH_STATE_FILE : undefined);
++  },
+ });
+\ No newline at end of file
+diff --git a/e2e/support/utils/Credentials.ts b/e2e/support/utils/Credentials.ts
+new file mode 100644
+index 0000000..a8c939c
+--- /dev/null
++++ b/e2e/support/utils/Credentials.ts
+@@ -0,0 +1,10 @@
++export function getUserCredentials(userType: string) {
++  const username = userType === 'internal' ? process.env['AUSER'] : process.env['SUSER'];
++  const password = userType === 'internal' ? process.env['APWD'] : process.env['SPWD'];
++
++  if (!username || !password) {
++    throw new Error(`Credentials for ${userType} are missing in .env file!`);
++  }
++
++  return { username, password };
++}
+diff --git a/playwright.config.ts b/playwright.config.ts
+index 25e1c88..39a2db5 100644
+--- a/playwright.config.ts
++++ b/playwright.config.ts
+@@ -48,7 +48,8 @@ export default defineConfig({
+   ],
+ 
+   projects: [
+-    { name: 'chromium', use: { browserName: 'chromium' } },
++    { name: 'setup', testDir: './e2e/setup', testMatch: /.*\.setup\.ts/ },
++    { name: 'chromium', use: { browserName: 'chromium' }, dependencies: ['setup'] },
+     //{ name: 'firefox', use: { browserName: 'firefox' } },
+     //{ name: 'webkit', use: { browserName: 'webkit' } },
+   ],
